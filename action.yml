@@ -109,8 +109,7 @@ inputs:
     description: |
       "true" to upsert a sticky kicadiff comment on the PR, identified
       by an HTML marker so successive runs replace it instead of
-      stacking. Existing comments are refreshed when the diff becomes empty.
-      Requires the workflow to grant pull-requests: write and
+      stacking. Requires the workflow to grant pull-requests: write and
       to be running in a pull_request event. No-op outside a PR.
     required: false
     default: "false"
@@ -600,7 +599,7 @@ runs:
         set -eu
 
         # Build the per-file rows in a buffer so we can both count them
-        # (to determine whether a diff exists) and reuse the buffer in the body.
+        # and reuse the buffer in the body.
         # Files whose rendered combined PNG is byte-identical between
         # base and head are silently dropped — listing "no changes"
         # rows would be noise.
