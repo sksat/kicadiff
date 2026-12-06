@@ -51,6 +51,10 @@ inputs:
     description: Directory where images, HTML, and markdown are written.
     required: false
     default: kicadiff-output
+  text-only:
+    description: Generate and publish the structural diff without rendering images or installing KiCad.
+    required: false
+    default: "false"
   kicad-version:
     description: |
       KiCad major version to install from the official PPA on Linux. Empty
@@ -161,7 +165,7 @@ inputs:
 
 outputs:
   markdown-path:
-    description: Path to the generated markdown report (with image links).
+    description: Path to the generated markdown report (empty in text-only mode).
     value: ${{ steps.run.outputs.markdown-path }}
   text-path:
     description: Path to the generated text-only structural diff.
@@ -219,7 +223,7 @@ runs:
     # per-layer PCB render flag. Skip when kicad-version is empty so a
     # caller can pre-install it differently (e.g. nix, brew, custom image).
     - name: Install KiCad
-      if: ${{ steps.skip-check.outputs.skip != 'true' && inputs.kicad-version != '' }}
+      if: ${{ steps.skip-check.outputs.skip != 'true' && inputs.text-only != 'true' && inputs.kicad-version != '' }}
       shell: bash
       run: |
         set -eux
@@ -234,6 +238,7 @@ runs:
       shell: bash
       env:
         INPUT_PATH: ${{ inputs.path }}
+        TEXT_ONLY: ${{ inputs.text-only }}
         INPUT_FROM: ${{ inputs.from-ref }}
         INPUT_TO: ${{ inputs.to-ref }}
         INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
@@ -262,15 +267,18 @@ runs:
 
         mkdir -p "$INPUT_OUTPUT_DIR"
         OUT_DIR="$(cd "$INPUT_OUTPUT_DIR" && pwd)"
-        MD_PATH="$OUT_DIR/kicadiff-report.md"
+        MD_PATH=""
         TXT_PATH="$OUT_DIR/kicadiff-report.txt"
 
-        echo "::group::kicadiff --md"
-        "${KICADIFF_CMD[@]}" "${REF_ARGS[@]}" --md \
-          --output "$MD_PATH" \
-          --output-dir "$OUT_DIR" \
-          -- "$INPUT_PATH"
-        echo "::endgroup::"
+        if [ "$TEXT_ONLY" != "true" ]; then
+          MD_PATH="$OUT_DIR/kicadiff-report.md"
+          echo "::group::kicadiff --md"
+          "${KICADIFF_CMD[@]}" "${REF_ARGS[@]}" --md \
+            --output "$MD_PATH" \
+            --output-dir "$OUT_DIR" \
+            -- "$INPUT_PATH"
+          echo "::endgroup::"
+        fi
 
         # Cache makes this near-free since run 1 populated it.
         # --exit-code returns 0 = no changes, 1 = changes detected
@@ -335,7 +343,7 @@ runs:
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: ${{ steps.artifact-name.outputs.name }}
-        path: ${{ steps.run.outputs.output-dir }}
+        path: ${{ inputs.text-only == 'true' && steps.run.outputs.text-path || steps.run.outputs.output-dir }}
         retention-days: ${{ inputs.artifact-retention-days }}
         if-no-files-found: warn
 
@@ -353,7 +361,7 @@ runs:
     #                   when skipped.
     - name: Stage and push same-branch images
       id: same-branch
-      if: ${{ steps.skip-check.outputs.skip != 'true' && inputs.image-host == 'same-branch' }}
+      if: ${{ steps.skip-check.outputs.skip != 'true' && inputs.text-only != 'true' && inputs.image-host == 'same-branch' }}
       shell: bash
       env:
         OUT_DIR: ${{ steps.run.outputs.output-dir }}
@@ -446,6 +454,7 @@ runs:
       if: ${{ steps.skip-check.outputs.skip != 'true' && inputs.job-summary == 'true' }}
       shell: bash
       env:
+        TEXT_ONLY: ${{ inputs.text-only }}
         MD_PATH: ${{ steps.run.outputs.markdown-path }}
         TXT_PATH: ${{ steps.run.outputs.text-path }}
         HAS_CHANGES: ${{ steps.run.outputs.has-changes }}
@@ -454,6 +463,12 @@ runs:
         IMAGE_BASE_URL: ${{ steps.same-branch.outputs.image-base-url }}
       run: |
         set -eu
+        REPORT_TITLE="KiCad visual diff"
+        ARTIFACT_LABEL="Full report with images"
+        if [ "$TEXT_ONLY" = "true" ]; then
+          REPORT_TITLE="KiCad component and connectivity diff"
+          ARTIFACT_LABEL="Full text report"
+        fi
 
         BUDGET=921600   # 900 KiB; per-step summary cap is 1 MiB.
 
@@ -462,16 +477,18 @@ runs:
         TMP="$(mktemp -t kicadiff-summary.XXXXXX.md)"
 
         {
-          echo '## 🔍 KiCad visual diff'
+          echo "## 🔍 $REPORT_TITLE"
           echo
           if [ "$HAS_CHANGES" = "true" ]; then
             echo "Structural change detected."
+          elif [ "$TEXT_ONLY" = "true" ]; then
+            echo "No component or connectivity changes detected."
           else
             echo "No structural change detected — the rendered output is byte-identical between base and head."
           fi
           echo
           if [ -n "${ARTIFACT_URL:-}" ]; then
-            echo "**Full report with images:** [download artifact]($ARTIFACT_URL)"
+            echo "**$ARTIFACT_LABEL:** [download artifact]($ARTIFACT_URL)"
             echo
           fi
         } >> "$TMP"
@@ -485,7 +502,7 @@ runs:
         # the 900 KiB summary budget.
         SKIPPED=0
         TOTAL=0
-        if [ -d "$OUT_DIR/after" ]; then
+        if [ "$TEXT_ONLY" != "true" ] && [ -d "$OUT_DIR/after" ]; then
           for after_png in $(find "$OUT_DIR/after" -maxdepth 1 -type f -name '*.png' | sort); do
             name="$(basename "$after_png" .png)"
             before_png="$OUT_DIR/before/$name.png"
@@ -589,6 +606,7 @@ runs:
       if: ${{ steps.skip-check.outputs.skip != 'true' && (inputs.pr-comment == 'true' || inputs.pr-description == 'true') }}
       shell: bash
       env:
+        TEXT_ONLY: ${{ inputs.text-only }}
         TXT_PATH: ${{ steps.run.outputs.text-path }}
         OUT_DIR: ${{ steps.run.outputs.output-dir }}
         HAS_CHANGES: ${{ steps.run.outputs.has-changes }}
@@ -597,6 +615,12 @@ runs:
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
         set -eu
+        REPORT_TITLE="KiCad visual diff"
+        ARTIFACT_LABEL="Full report with images"
+        if [ "$TEXT_ONLY" = "true" ]; then
+          REPORT_TITLE="KiCad component and connectivity diff"
+          ARTIFACT_LABEL="Full text report"
+        fi
 
         # Build the per-file rows in a buffer so we can both count them
         # (for the should-post gate) and reuse the buffer in the body.
@@ -605,7 +629,7 @@ runs:
         # rows would be noise.
         ROWS="$(mktemp -t kicadiff-rows.XXXXXX.md)"
         CHANGED_FILES=0
-        if [ -n "${IMAGE_BASE_URL:-}" ] && [ -d "$OUT_DIR/after" ]; then
+        if [ "$TEXT_ONLY" != "true" ] && [ -n "${IMAGE_BASE_URL:-}" ] && [ -d "$OUT_DIR/after" ]; then
           for after_png in $(find "$OUT_DIR/after" -maxdepth 1 -type f -name '*.png' | sort); do
             name="$(basename "$after_png" .png)"
             before_png="$OUT_DIR/before/$name.png"
@@ -628,7 +652,7 @@ runs:
               fi
             } >> "$ROWS"
           done
-        elif [ -d "$OUT_DIR/after" ]; then
+        elif [ "$TEXT_ONLY" != "true" ] && [ -d "$OUT_DIR/after" ]; then
           # No image-base URL means we can't embed images — but we
           # still want CHANGED_FILES set so should-post is accurate.
           for after_png in "$OUT_DIR"/after/*.png; do
@@ -656,7 +680,7 @@ runs:
         BODY_PATH="$(mktemp -t kicadiff-body.XXXXXX.md)"
         {
           echo '<!-- kicadiff:start -->'
-          echo '## 🔍 KiCad visual diff'
+          echo "## 🔍 $REPORT_TITLE"
           echo
           if [ "$HAS_CHANGES" = "true" ]; then
             echo "Structural change detected by [kicadiff](https://github.com/sksat/kicadiff)."
@@ -667,7 +691,7 @@ runs:
           echo "**Run:** $RUN_URL"
           if [ -n "${ARTIFACT_URL:-}" ]; then
             echo
-            echo "**Full report with images:** [download artifact]($ARTIFACT_URL)"
+            echo "**$ARTIFACT_LABEL:** [download artifact]($ARTIFACT_URL)"
           fi
           echo
 
