@@ -255,6 +255,10 @@ action drops the rest, emits `::warning::`, and links to the artifact
 for the full set. PR comment / description are kept text-only and link
 to the artifact for images.
 
+Set `text-only: 'true'` to publish just the component and connectivity
+diff. The action skips the KiCad installation and image rendering, and
+still supports the job summary, text artifact and sticky PR comment.
+
 `install-kicadiff: bunx` (default) pulls the latest published kicadiff
 on demand; pin a version with `install-kicadiff: <semver>`. Pre-installed
 on PATH? Use `install-kicadiff: skip`.
