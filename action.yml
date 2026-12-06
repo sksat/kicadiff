@@ -599,7 +599,7 @@ runs:
         set -eu
 
         # Build the per-file rows in a buffer so we can both count them
-        # and reuse the buffer in the body.
+        # (for the should-post gate) and reuse the buffer in the body.
         # Files whose rendered combined PNG is byte-identical between
         # base and head are silently dropped — listing "no changes"
         # rows would be noise.
@@ -692,7 +692,7 @@ runs:
         } > "$BODY_PATH"
         rm -f "$ROWS"
         echo "path=$BODY_PATH" >> "$GITHUB_OUTPUT"
-        echo "has-diff=$HAS_DIFF" >> "$GITHUB_OUTPUT"
+        echo "should-post=$HAS_DIFF" >> "$GITHUB_OUTPUT"
 
     # ----- Optional: sticky PR comment -----
     # Find the previous kicadiff comment by start-marker and update it
@@ -704,7 +704,7 @@ runs:
       env:
         GH_TOKEN: ${{ inputs.github-token }}
         PR: ${{ github.event.pull_request.number }}
-        HAS_DIFF: ${{ steps.body.outputs.has-diff }}
+        HAS_DIFF: ${{ steps.body.outputs.should-post }}
         BODY_PATH: ${{ steps.body.outputs.path }}
         REPO: ${{ github.repository }}
       run: |
@@ -726,7 +726,7 @@ runs:
     # python here-doc avoids shell-quoting hell for multi-line bodies
     # that may contain backticks, dollar signs, etc.
     - name: Upsert PR description section
-      if: ${{ steps.skip-check.outputs.skip != 'true' && inputs.pr-description == 'true' && github.event.pull_request.number != '' && steps.body.outputs.has-diff == 'true' }}
+      if: ${{ steps.skip-check.outputs.skip != 'true' && inputs.pr-description == 'true' && github.event.pull_request.number != '' && steps.body.outputs.should-post == 'true' }}
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
