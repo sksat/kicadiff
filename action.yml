@@ -642,15 +642,9 @@ runs:
           done
         fi
 
-        # Should we post anything at all? If neither structural nor
-        # visual diff exists, the only useful output would be a "no
-        # changes" note, and the user explicitly doesn't want that —
-        # keep the PR comment / description untouched.
+        HAS_DIFF=true
         if [ "$HAS_CHANGES" != "true" ] && [ "$CHANGED_FILES" -eq 0 ]; then
-          echo "No structural and no visual diff — skipping comment / description upsert."
-          echo "should-post=false" >> "$GITHUB_OUTPUT"
-          rm -f "$ROWS"
-          exit 0
+          HAS_DIFF=false
         fi
 
         BODY_PATH="$(mktemp -t kicadiff-body.XXXXXX.md)"
@@ -662,6 +656,8 @@ runs:
             echo "Structural change detected by [kicadiff](https://github.com/sksat/kicadiff)."
           elif [ "$CHANGED_FILES" -gt 0 ]; then
             echo "Visual change detected by [kicadiff](https://github.com/sksat/kicadiff) (rendered output differs without component-level changes)."
+          else
+            echo "No structural or visual changes detected."
           fi
           echo
           echo "**Run:** $RUN_URL"
@@ -696,18 +692,19 @@ runs:
         } > "$BODY_PATH"
         rm -f "$ROWS"
         echo "path=$BODY_PATH" >> "$GITHUB_OUTPUT"
-        echo "should-post=true" >> "$GITHUB_OUTPUT"
+        echo "should-post=$HAS_DIFF" >> "$GITHUB_OUTPUT"
 
     # ----- Optional: sticky PR comment -----
     # Find the previous kicadiff comment by start-marker and update it
     # in place; otherwise post a fresh one. Avoids comment spam on
     # successive pushes.
     - name: Upsert sticky PR comment
-      if: ${{ steps.skip-check.outputs.skip != 'true' && inputs.pr-comment == 'true' && github.event.pull_request.number != '' && steps.body.outputs.should-post == 'true' }}
+      if: ${{ steps.skip-check.outputs.skip != 'true' && inputs.pr-comment == 'true' && github.event.pull_request.number != '' && steps.body.outputs.path != '' }}
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
         PR: ${{ github.event.pull_request.number }}
+        HAS_DIFF: ${{ steps.body.outputs.should-post }}
         BODY_PATH: ${{ steps.body.outputs.path }}
         REPO: ${{ github.repository }}
       run: |
@@ -719,7 +716,7 @@ runs:
           echo "Updating existing kicadiff comment $existing"
           gh api -X PATCH "repos/$REPO/issues/comments/$existing" \
             -F "body=@$BODY_PATH" > /dev/null
-        else
+        elif [ "$HAS_DIFF" = "true" ]; then
           echo "Posting new kicadiff comment"
           gh pr comment "$PR" --repo "$REPO" --body-file "$BODY_PATH"
         fi
