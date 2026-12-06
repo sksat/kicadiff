@@ -230,6 +230,21 @@ test.describe("HTML output", () => {
 // =============================================================================
 
 test.describe("CLI argument handling", () => {
+  test("discovers nested projects only with --recursive", () => {
+    const args = ["--from", "HEAD", "--to", "HEAD", "--text-only"];
+    const shallow = runCli([...args, "--", "examples"], { allowFailure: true });
+    expect(shallow.stderr).toContain("no KiCad files found");
+
+    const stdout = execFileSync(CLI, [...args, "--recursive", "--", "examples"], {
+      cwd: PROJECT_DIR,
+      encoding: "utf8",
+    });
+    expect(stdout).toContain("examples/blink/blink.kicad_pcb (pcb):");
+    expect(stdout).toContain("examples/blink/blink.kicad_sch (sch):");
+    expect(stdout).toMatch(/examples\/mcu-board\/[^ ]+\.kicad_pcb \(pcb\):/);
+    expect(stdout).toMatch(/examples\/mcu-board\/[^ ]+\.kicad_sch \(sch\):/);
+  });
+
   test("rejects non-KiCad files", () => {
     const tmp = path.join(outputDir, "not-kicad.txt");
     fs.writeFileSync(tmp, "");
