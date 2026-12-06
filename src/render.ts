@@ -1231,6 +1231,8 @@ export interface ProjectRenderOptions {
    *  siblings are picked up. When a single .kicad_{pcb,sch} is given, the
    *  matching sibling of the other type is also included if it exists. */
   input?: string;
+  /** Discover KiCad projects in a directory tree. */
+  recursive?: boolean;
   outputDir?: string;
   /** Explicit HTML output path. When set, images live under outputDir but the
    *  combined HTML is written to this path; manifest image paths are
@@ -1256,11 +1258,22 @@ export interface ProjectRenderResult {
   combinedHtml?: string;
 }
 
+// Always resolve through the project file so a hierarchical child schematic
+// isn't picked up as a second standalone project.
+function findProjectFiles(dir: string): string[] {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const candidate = path.join(dir, entry.name);
+    if (entry.isDirectory() && !entry.name.startsWith(".")) return findProjectFiles(candidate);
+    return entry.isFile() && entry.name.endsWith(".kicad_pro") ? [candidate] : [];
+  });
+}
+
 /** Resolve the user's input into a list of KiCad files to render.
  *  See ProjectRenderOptions.input for accepted formats. */
 export function resolveInputs(
   rawInput: string | undefined,
   scope: FileType | undefined,
+  recursive = false,
 ): string[] {
   const input = rawInput ?? process.cwd();
   const abs = path.isAbsolute(input) ? input : path.resolve(process.cwd(), input);
@@ -1270,18 +1283,24 @@ export function resolveInputs(
     // git ref — for example, when reviewing a file that was deleted in the
     // working tree. Let it through so render() can extract from the ref.
     // render() will fail later if neither ref has it either.
-    if (
+    if (!recursive && (
       abs.endsWith(".kicad_pcb") ||
       abs.endsWith(".kicad_sch") ||
       abs.endsWith(".kicad_sym") ||
       abs.endsWith(".kicad_mod")
-    ) {
+    )) {
       return [abs];
     }
     throw new Error(`input not found: ${abs}`);
   }
 
   const stat = fs.statSync(abs);
+  if (recursive) {
+    if (!stat.isDirectory()) throw new Error("--recursive requires a directory input");
+    const projects = findProjectFiles(abs).sort();
+    if (projects.length === 0) throw new Error(`no KiCad projects found under: ${abs}`);
+    return projects.flatMap((project) => resolveInputs(project, scope));
+  }
   let pcb: string | undefined;
   let sch: string | undefined;
   const syms: string[] = [];
@@ -1431,7 +1450,7 @@ export function resolveInputs(
  *  shared state). Within each file, before|after and combined|layers also
  *  run in parallel — see render(). */
 export async function renderProject(opts: ProjectRenderOptions): Promise<ProjectRenderResult> {
-  const files = resolveInputs(opts.input, opts.scope);
+  const files = resolveInputs(opts.input, opts.scope, opts.recursive);
 
   // Pin mutable refs (branch / tag / HEAD) to their current commit SHAs
   // once for the whole project. Each render() also pins internally as a

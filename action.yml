@@ -29,10 +29,14 @@ inputs:
     description: |
       File or directory to render. Passed verbatim as kicadiff's input
       argument (project root, .kicad_pro, or a single KiCad file).
-      kicadiff's `--` separator only accepts one input, so multi-target
-      runs need separate action invocations. Default: cwd.
+      With recursive enabled, this is the directory to search for projects.
+      Default: cwd.
     required: false
     default: "."
+  recursive:
+    description: Discover .kicad_pro files recursively under the input directory.
+    required: false
+    default: "false"
   from-ref:
     description: |
       "before" git ref. Equivalent to kicadiff --from. Default:
@@ -234,6 +238,7 @@ runs:
       shell: bash
       env:
         INPUT_PATH: ${{ inputs.path }}
+        INPUT_RECURSIVE: ${{ inputs.recursive }}
         INPUT_FROM: ${{ inputs.from-ref }}
         INPUT_TO: ${{ inputs.to-ref }}
         INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
@@ -255,9 +260,13 @@ runs:
         echo "kicadiff from-ref: $FROM"
         echo "kicadiff to-ref:   ${TO:-<working tree>}"
 
-        REF_ARGS=(--from "$FROM")
+        DIFF_ARGS=(--from "$FROM")
         if [ -n "$TO" ]; then
-          REF_ARGS+=(--to "$TO")
+          DIFF_ARGS+=(--to "$TO")
+        fi
+
+        if [ "$INPUT_RECURSIVE" = "true" ]; then
+          DIFF_ARGS+=(--recursive)
         fi
 
         mkdir -p "$INPUT_OUTPUT_DIR"
@@ -266,7 +275,7 @@ runs:
         TXT_PATH="$OUT_DIR/kicadiff-report.txt"
 
         echo "::group::kicadiff --md"
-        "${KICADIFF_CMD[@]}" "${REF_ARGS[@]}" --md \
+        "${KICADIFF_CMD[@]}" "${DIFF_ARGS[@]}" --md \
           --output "$MD_PATH" \
           --output-dir "$OUT_DIR" \
           -- "$INPUT_PATH"
@@ -283,7 +292,7 @@ runs:
         # tear down the whole step, and tee still writes the report.
         echo "::group::kicadiff --text-only --exit-code"
         set +e
-        "${KICADIFF_CMD[@]}" "${REF_ARGS[@]}" --text-only --exit-code \
+        "${KICADIFF_CMD[@]}" "${DIFF_ARGS[@]}" --text-only --exit-code \
           -- "$INPUT_PATH" \
           | tee "$TXT_PATH"
         KICADIFF_EXIT=${PIPESTATUS[0]}

@@ -89,7 +89,7 @@ export async function startWatch(opts: WatchOptions): Promise<void> {
   // the extra setInterval — it just runs alongside their own logic.
   let lastHtmlHash = htmlPath ? ensureWatchScriptInjected(htmlPath) : null;
 
-  const inputs = resolveInputs(opts.input, opts.scope);
+  const inputs = resolveInputs(opts.input, opts.scope, opts.recursive);
   if (inputs.length === 0) {
     throw new Error("watch: no KiCad files resolved from input");
   }

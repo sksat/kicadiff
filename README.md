@@ -166,6 +166,15 @@ kicadiff check HEAD project/            # working tree vs HEAD
 kicadiff check main..feat foo.kicad_pcb # main vs feat, PCB only
 ```
 
+To compare several KiCad projects under a common directory, use
+`--recursive` to discover their `.kicad_pro` files. Hidden directories are
+skipped. Each project is resolved from its project file, which keeps
+hierarchical subsheets with their root schematic.
+
+```sh
+kicadiff main..HEAD --recursive -- pcb/
+```
+
 ## Output
 
 By default kicadiff writes to `<repo>/.claude/preview/` (next to the git
@@ -258,6 +267,10 @@ to the artifact for images.
 `install-kicadiff: bunx` (default) pulls the latest published kicadiff
 on demand; pin a version with `install-kicadiff: <semver>`. Pre-installed
 on PATH? Use `install-kicadiff: skip`.
+
+For a repository with multiple project subdirectories, set `path` to their
+common directory and `recursive: 'true'`. Use a kicadiff version that
+supports `--recursive`.
 
 ## More
 

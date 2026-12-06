@@ -98,6 +98,7 @@ Options:
                          emitted relative to <path>'s directory so the file is
                          portable. Use \`--output -\` or \`--output stdout\` to
                          write the markdown report to stdout instead of a file.
+  --recursive            Discover .kicad_pro files below the input directory
   --images-only          Skip HTML generation and auto-open
   --text                 Also print a structural text diff to stdout
   --text-only            Print only the text diff (no SVG/PNG/HTML rendering — fast)
@@ -154,6 +155,7 @@ Examples:
 interface ParsedArgs {
   /** Resolved input — file path, directory, .kicad_pro, or undefined (=cwd) */
   input?: string;
+  recursive?: boolean;
   fromRef?: string;
   toRef?: string;
   outputDir?: string;
@@ -291,6 +293,7 @@ function parseArgs(argv: string[]): ParsedArgs {
   let outputDir: string | undefined;
   let outputHtml: string | undefined;
   let imagesOnly = false;
+  let recursive = false;
   let text = false;
   let textOnly = false;
   let markdown = false;
@@ -325,6 +328,8 @@ function parseArgs(argv: string[]): ParsedArgs {
       outputHtml = argv[++i];
     } else if (arg.startsWith("--output=")) {
       outputHtml = arg.slice("--output=".length);
+    } else if (arg === "--recursive") {
+      recursive = true;
     } else if (arg === "--images-only") {
       imagesOnly = true;
     } else if (arg === "--text") {
@@ -490,7 +495,7 @@ function parseArgs(argv: string[]): ParsedArgs {
   return {
     input, fromRef, toRef, outputDir, outputHtml, imagesOnly, text, textOnly,
     markdown, mdTemplate, mdFileTemplate, logLevel, noCache, scope, open, watch,
-    exitCode,
+    exitCode, recursive,
   };
 }
 
@@ -636,6 +641,7 @@ async function main(): Promise<void> {
       const { startWatch } = await import("./watch.ts");
       await startWatch({
         input: parsed.input,
+        recursive: parsed.recursive,
         outputDir: parsed.outputDir,
         outputHtml: parsed.outputHtml,
         imagesOnly: parsed.imagesOnly,
@@ -672,6 +678,7 @@ async function main(): Promise<void> {
 
     const project = await renderProject({
       input: parsed.input,
+      recursive: parsed.recursive,
       outputDir: parsed.outputDir,
       outputHtml: parsed.outputHtml,
       imagesOnly: skipHtml,
@@ -776,7 +783,7 @@ function projectHasChanges(parsed: ParsedArgs, project: ProjectRenderResult): bo
  *  skipped with a stderr note rather than failing the run — a `check` over
  *  a project directory may legitimately include sibling libraries. */
 function runCheckCli(parsed: ParsedArgs): number {
-  const files = resolveInputs(parsed.input, parsed.scope);
+  const files = resolveInputs(parsed.input, parsed.scope, parsed.recursive);
   const supported = files.filter((f) => checkKindFor(f) !== null);
   const skipped = files.filter((f) => checkKindFor(f) === null);
   // Aggregate skips into one summary line. resolveInputs auto-includes every
@@ -819,7 +826,7 @@ function runCheckCli(parsed: ParsedArgs): number {
  *  the text differ doesn't support (sym/fp). Returns true if any file has
  *  a non-zero structural delta — used by --exit-code. */
 function printTextDiff(parsed: ParsedArgs, dest: "stdout" | "stderr" = "stdout"): boolean {
-  const files = resolveInputs(parsed.input, parsed.scope)
+  const files = resolveInputs(parsed.input, parsed.scope, parsed.recursive)
     .filter(f => f.endsWith(".kicad_pcb") || f.endsWith(".kicad_sch"));
   if (files.length === 0) {
     console.error("Warning: text diff supports only .kicad_pcb / .kicad_sch — nothing to diff");
@@ -1157,7 +1164,7 @@ function repoRootOf(filePath: string): string | null {
 function pinParsedRefs(parsed: ParsedArgs): void {
   let files: string[];
   try {
-    files = resolveInputs(parsed.input, parsed.scope);
+    files = resolveInputs(parsed.input, parsed.scope, parsed.recursive);
   } catch {
     return; // resolveInputs throws on bad input; let the dispatcher report it
   }
