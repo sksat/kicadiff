@@ -210,10 +210,12 @@ bar.kicad_sch (erc): +0 -0 =3
 
 git ref からの実行も対応。`render.ts` の temp lifecycle パターンを
 踏襲しつつ、`check` は per-side のキャッシュ整合性を気にしないので、
-ファイルとその sibling `.kicad_pro` / `.kicad_prl` を専用の tmpdir
-(`mktemp -d`) に展開する方式を採る。DRC は project file 内の design
+ファイルとその sibling `.kicad_pro` / `.kicad_prl` / `.kicad_dru` を専用の
+tmpdir (`mktemp -d`) に展開する方式を採る。DRC は project file 内の design
 rule (clearance, track width, …) に依存するので siblings の抽出は
-必須。working tree の汚染を避けるための finally unlink ダンスは
+必須。`.kicad_dru` は custom DRC rule (`<stem>.kicad_dru`) で
+`.kicad_pro` には保存されないので別途展開する (DRC 専用なので .kicad_pcb のときのみ)。
+working tree の汚染を避けるための finally unlink ダンスは
 tmpdir 一括削除に集約できる。
 
 終了コードは「**新規違反があれば 1**」。pre-existing な違反が残って

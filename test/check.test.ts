@@ -11,6 +11,7 @@ import {
   formatCheckDiff,
   runDrc,
   runErc,
+  materializeAtRef,
   type Violation,
 } from "../src/check.ts";
 
@@ -600,6 +601,188 @@ test.describe("kicadiff check (integration)", () => {
       expect(stderr).not.toMatch(/no .kicad_pcb \/ .kicad_sch inputs to check/);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+// =============================================================================
+// Fixture-repo helpers. Fixture repos must not inherit the machine's git
+// configuration, hooks, templates or GIT_* variables.
+// =============================================================================
+
+function cleanGitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, val] of Object.entries(process.env)) {
+    if (!k.startsWith("GIT_")) env[k] = val;
+  }
+  return { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: os.devNull };
+}
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync(
+    "git",
+    [
+      "-c", `core.hooksPath=${os.devNull}`, "-c", "commit.gpgsign=false",
+      "-c", "user.name=t", "-c", "user.email=t@t", ...args,
+    ],
+    { cwd, env: cleanGitEnv(), stdio: "pipe", encoding: "utf8" },
+  );
+}
+
+/** A fresh repo in a real (symlink-free) temp directory. */
+function newRepo(): string {
+  const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "kicadiff-check-repo-")));
+  git(repo, "init", "-q", "--template=", "-b", "main");
+  return repo;
+}
+
+function runCli(cwd: string, ...args: string[]) {
+  return spawnSync(CLI, args, { cwd, env: cleanGitEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+}
+
+// Direct materializeAtRef() calls run git in this process: give them the same
+// clean environment as the fixture repos.
+const savedEnv = { ...process.env };
+test.beforeAll(() => {
+  for (const k of Object.keys(process.env)) if (k.startsWith("GIT_")) delete process.env[k];
+  Object.assign(process.env, { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: os.devNull });
+});
+test.afterAll(() => {
+  for (const k of Object.keys(process.env)) delete process.env[k];
+  Object.assign(process.env, savedEnv);
+});
+
+// =============================================================================
+// Custom DRC rules: <board stem>.kicad_dru next to the board.
+// =============================================================================
+
+// examples/blink plus one 0.25 mm track, inserted here so no board is duplicated.
+const TRACK_SEGMENT =
+  '\t(segment (start 100 80) (end 105 80) (width 0.25) (layer "F.Cu") (net 1) (uuid "33333333-0000-0000-0000-000000000001"))\n';
+const withTrack = (pcb: string) => pcb.replace(/\)\s*$/, TRACK_SEGMENT + ")\n");
+const DRU_STRICT = '(version 1)\n(rule "min_track"\n\t(constraint track_width (min 0.5mm)))\n';
+const DRU_LOOSE = '(version 1)\n';
+
+test.describe("materializeAtRef: .kicad_dru", () => {
+  const setup = () => {
+    const repo = newRepo();
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), "kicadiff-mat-out-"));
+    fs.mkdirSync(path.join(repo, "board"));
+    fs.writeFileSync(path.join(repo, "board/top.kicad_pcb"), "(kicad_pcb)");
+    fs.writeFileSync(path.join(repo, "board/top.kicad_sch"), "(kicad_sch)");
+    fs.writeFileSync(path.join(repo, "board/top.kicad_dru"), "committed-rules");
+    fs.writeFileSync(path.join(repo, "board/other.kicad_dru"), "other");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-qm", "1");
+    return { repo, out, pcb: path.join(repo, "board/top.kicad_pcb"), sch: path.join(repo, "board/top.kicad_sch") };
+  };
+  const cleanup = (...dirs: string[]) => {
+    for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+  };
+
+  test("working tree: copies this stem's .kicad_dru only", () => {
+    const { repo, out, pcb } = setup();
+    try {
+      fs.writeFileSync(path.join(repo, "board/top.kicad_dru"), "disk-rules");
+      const target = materializeAtRef(pcb, "", repo, out);
+      expect(target).toBe(path.join(out, "top.kicad_pcb"));
+      expect(fs.readFileSync(path.join(out, "top.kicad_dru"), "utf8")).toBe("disk-rules");
+      expect(fs.existsSync(path.join(out, "other.kicad_dru"))).toBe(false);
+    } finally {
+      cleanup(repo, out);
+    }
+  });
+
+  test("git ref: reads the .kicad_dru at that ref, not from disk", () => {
+    const { repo, out, pcb } = setup();
+    try {
+      fs.writeFileSync(path.join(repo, "board/top.kicad_dru"), "disk-rules");
+      materializeAtRef(pcb, "HEAD", repo, out);
+      expect(fs.readFileSync(path.join(out, "top.kicad_dru"), "utf8")).toBe("committed-rules");
+    } finally {
+      cleanup(repo, out);
+    }
+  });
+
+  test("index: reads the staged .kicad_dru", () => {
+    const { repo, out, pcb } = setup();
+    try {
+      fs.writeFileSync(path.join(repo, "board/top.kicad_dru"), "staged-rules");
+      git(repo, "add", "board/top.kicad_dru");
+      fs.writeFileSync(path.join(repo, "board/top.kicad_dru"), "disk-rules");
+      materializeAtRef(pcb, ":0", repo, out);
+      expect(fs.readFileSync(path.join(out, "top.kicad_dru"), "utf8")).toBe("staged-rules");
+    } finally {
+      cleanup(repo, out);
+    }
+  });
+
+  test("a readable .kicad_dru next to a schematic is not copied", () => {
+    const { repo, out, sch } = setup();
+    try {
+      for (const ref of ["", "HEAD", ":0"]) {
+        const o = fs.mkdtempSync(path.join(out, "o-"));
+        expect(materializeAtRef(sch, ref, repo, o), ref).toBe(path.join(o, "top.kicad_sch"));
+        expect(fs.existsSync(path.join(o, "top.kicad_dru")), ref).toBe(false);
+      }
+    } finally {
+      cleanup(repo, out);
+    }
+  });
+
+  test("a repo without a .kicad_dru still materialises the board", () => {
+    const { repo, out, pcb } = setup();
+    try {
+      git(repo, "rm", "-q", "board/top.kicad_dru");
+      git(repo, "commit", "-qm", "2");
+      const target = materializeAtRef(pcb, "HEAD", repo, out);
+      expect(target).toBe(path.join(out, "top.kicad_pcb"));
+      expect(fs.existsSync(path.join(out, "top.kicad_dru"))).toBe(false);
+    } finally {
+      cleanup(repo, out);
+    }
+  });
+});
+
+test.describe("kicadiff check: custom DRC rules (integration)", () => {
+  const setup = () => {
+    const repo = newRepo();
+    fs.mkdirSync(path.join(repo, "board"));
+    const pcb = path.join(repo, "board/track.kicad_pcb");
+    fs.writeFileSync(pcb, withTrack(fs.readFileSync(BLINK_PCB, "utf8")));
+    git(repo, "add", "-A");
+    git(repo, "commit", "-qm", "board");
+    return { repo, pcb, dru: path.join(repo, "board/track.kicad_dru") };
+  };
+
+  test("a rule added in a commit is a new violation between commits", () => {
+    const { repo, pcb, dru } = setup();
+    try {
+      fs.writeFileSync(dru, DRU_STRICT);
+      git(repo, "add", "-A");
+      git(repo, "commit", "-qm", "rules");
+      const r = runCli(repo, "check", "HEAD~1", "HEAD", pcb);
+      expect(r.stdout).toMatch(/\(drc\): \+1 -0/);
+      expect(r.stdout).toContain("track_width");
+      expect(r.status).toBe(1);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test("a rule only on disk (loose at HEAD) is a new violation", () => {
+    const { repo, pcb, dru } = setup();
+    try {
+      fs.writeFileSync(dru, DRU_LOOSE);
+      git(repo, "add", "-A");
+      git(repo, "commit", "-qm", "empty rules");
+      fs.writeFileSync(dru, DRU_STRICT);
+      const r = runCli(repo, "check", "HEAD", pcb);
+      expect(r.stdout).toMatch(/\(drc\): \+1 -0/);
+      expect(r.stdout).toContain("track_width");
+      expect(r.status).toBe(1);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
     }
   });
 });

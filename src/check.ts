@@ -362,10 +362,21 @@ export function checkKindFor(filePath: string): CheckKind | null {
   return null;
 }
 
+/** Project files kicad-cli looks up next to the board / schematic, by stem.
+ *  .kicad_dru holds custom DRC rules (BOARD::GetDesignRulesPath() loads
+ *  <board stem>.kicad_dru; they are not stored in .kicad_pro), so only a
+ *  board needs it. */
+function siblingExts(ext: string): string[] {
+  return ext === ".kicad_pcb"
+    ? [".kicad_pro", ".kicad_prl", ".kicad_dru"]
+    : [".kicad_pro", ".kicad_prl"];
+}
+
 /** Materialise a file at a git ref into a temp directory along with its
- *  sibling .kicad_pro / .kicad_prl. DRC depends on the project (board
- *  setup rules live in .kicad_pro), so we have to extract the project
- *  alongside the .kicad_pcb / .kicad_sch — without it kicad-cli falls back
+ *  sibling .kicad_pro / .kicad_prl (and .kicad_dru for a board). DRC depends
+ *  on the project (board setup rules live in .kicad_pro, custom rules in
+ *  .kicad_dru), so we have to extract the project alongside the
+ *  .kicad_pcb / .kicad_sch — without it kicad-cli falls back
  *  to defaults and reports a different set of violations than the user
  *  would see in the GUI.
  *
@@ -377,7 +388,7 @@ export function checkKindFor(filePath: string): CheckKind | null {
  *
  *  Returns the absolute path of the materialised file inside `tmpDir`, or
  *  null if the file does not exist at the given ref. */
-function materializeAtRef(
+export function materializeAtRef(
   filePath: string,
   ref: string,
   repoRoot: string | null,
@@ -394,7 +405,7 @@ function materializeAtRef(
     // Copy siblings from disk
     const origDir = path.dirname(filePath);
     const origStem = path.basename(filePath, ext);
-    for (const sibExt of [".kicad_pro", ".kicad_prl"]) {
+    for (const sibExt of siblingExts(ext)) {
       const sib = path.join(origDir, origStem + sibExt);
       if (fs.existsSync(sib)) {
         fs.copyFileSync(sib, path.join(tmpDir, stem + sibExt));
@@ -412,11 +423,11 @@ function materializeAtRef(
   });
   fs.writeFileSync(target, content);
 
-  // Pull sibling .kicad_pro / .kicad_prl from the same ref so DRC sees the
+  // Pull the sibling project files from the same ref so DRC sees the
   // same project rules the engineer saw at that commit.
   const origExt = path.extname(filePath);
   const origStem = filePath.slice(0, -origExt.length);
-  for (const sibExt of [".kicad_pro", ".kicad_prl"]) {
+  for (const sibExt of siblingExts(origExt)) {
     const sibRel = path.relative(repoRoot, origStem + sibExt);
     const sibExists = spawnSync("git", ["-C", repoRoot, "cat-file", "-e", `${ref}:${sibRel}`]).status === 0;
     if (sibExists) {
